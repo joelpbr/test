@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Traductor local</title>
+<meta name="claude:search" content="Prototipo de traductor de voz que funciona entero en el navegador. Grabas una frase, se transcribe con Whisper, se traduce con Opus-MT o NLLB y se lee en voz alta, con tiempos de cada etapa. Parecido a un intérprete de bolsillo sin servidor.">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0b0b0b);--ink:light-dark(#111,#f2f2f2);--mute:light-dark(#666,#9a9a9a);--line:light-dark(#e4e4e4,#262626);--mint:#b8f5d0;--card:light-dark(#f6f6f6,#161616)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:"Space Grotesk",sans-serif;line-height:1.05;margin:0}
+main{max-width:900px;margin:auto;padding:20px 16px 60px}
+button,select,textarea{font:inherit;font-size:16px;color:inherit}
+button{min-height:44px;border:0;border-radius:10px;padding:0 16px;cursor:pointer;background:var(--card)}
+button:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #2e9e63;outline-offset:2px}
+button:disabled{opacity:.45;cursor:default}
+select,textarea{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px;min-height:44px;width:100%}
+label{font-size:13px;color:var(--mute);display:block;margin-bottom:4px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+
+<style>
+.hero{background:var(--mint);color:#0b0b0b;border-radius:18px;padding:22px 20px;display:grid;gap:14px}
+.hero h1{font-size:clamp(32px,7vw,48px)}
+.hero p{margin:0;max-width:60ch}
+.pill{display:inline-block;background:#0b0b0b;color:var(--mint);border-radius:99px;padding:4px 12px;font-size:13px;font-weight:600}
+</style>
+<section class="hero">
+  <h1>Voz → texto → traducción → voz, sin servidor</h1>
+  <p>Whisper reconoce la voz, Opus-MT o NLLB traducen y la voz del sistema lo lee. Todo se ejecuta en este dispositivo; los modelos se descargan una vez y quedan en caché.</p>
+  <div><span class="pill" id="dev">Detectando hardware…</span></div>
+</section>
+
+<style>
+.cfg{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:12px;margin:20px 0}
+</style>
+<section class="cfg">
+  <div><label for="la">Idioma A (tú)</label><select id="la"></select></div>
+  <div><label for="lb">Idioma B (ellos)</label><select id="lb"></select></div>
+  <div><label for="asrm">Modelo de voz</label>
+    <select id="asrm">
+      <option value="onnx-community/whisper-tiny">Whisper tiny (~40 MB, rápido)</option>
+      <option value="onnx-community/whisper-base" selected>Whisper base (~80 MB)</option>
+      <option value="onnx-community/whisper-small">Whisper small (~250 MB, mejor)</option>
+    </select></div>
+  <div><label for="mtm">Traductor</label>
+    <select id="mtm">
+      <option value="opus" selected>Opus-MT (~75 MB por par)</option>
+      <option value="nllb">NLLB-600M (~600 MB, todos los pares)</option>
+    </select></div>
+</section>
+
+<style>
+.talk{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+.talk button{min-height:110px;font:700 20px "Space Grotesk",sans-serif;border-radius:16px;background:#0b0b0b;color:#fff;border:2px solid #0b0b0b}
+.talk button.b{background:var(--mint);color:#0b0b0b;border-color:var(--mint)}
+.talk button.rec{outline:4px solid #e3120b;outline-offset:3px}
+.talk small{display:block;font:400 13px Inter,sans-serif;opacity:.8;margin-top:4px}
+.alt{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px;align-items:center}
+.alt input{font-size:14px}
+#prog{margin-top:14px;font-size:14px;color:var(--mute);min-height:22px}
+.bar{height:6px;background:var(--line);border-radius:3px;overflow:hidden;margin-top:6px}
+.bar i{display:block;height:100%;width:0;background:#2e9e63}
+</style>
+<section>
+  <div class="talk">
+    <button id="ba">Hablo yo<small id="bal">mantén pulsado</small></button>
+    <button id="bb" class="b">Hablan ellos<small id="bbl">mantén pulsado</small></button>
+  </div>
+  <div class="alt">
+    <label for="file" style="margin:0">o sube un audio:</label>
+    <input type="file" id="file" accept="audio/*">
+    <button id="pre">Descargar modelos ya</button>
+  </div>
+  <div id="prog"></div>
+  <div class="bar"><i id="pbar"></i></div>
+</section>
+
+<style>
+.txt{margin-top:22px;display:grid;gap:10px}
+.txt .row{display:flex;gap:10px;flex-wrap:wrap}
+.txt .row select{width:auto}
+</style>
+<section class="txt">
+  <h2 style="font-size:22px">Probar solo la traducción</h2>
+  <textarea id="tin" rows="2" placeholder="Escribe una frase…">¿Dónde está la estación de tren más cercana?</textarea>
+  <div class="row">
+    <select id="tdir" aria-label="Dirección"><option value="ab">A → B</option><option value="ba">B → A</option></select>
+    <button id="tgo">Traducir y leer</button>
+  </div>
+</section>
+
+<style>
+.log{margin-top:26px;display:grid;gap:12px}
+.turn{border:1px solid var(--line);border-radius:14px;padding:14px}
+.turn .o{color:var(--mute);font-size:15px}
+.turn .t{font:600 20px/1.3 Inter,sans-serif;margin:4px 0 8px}
+.turn .ms{display:flex;flex-wrap:wrap;gap:6px;font-size:13px}
+.turn .ms span{background:var(--card);border-radius:6px;padding:2px 8px}
+.empty{color:var(--mute);font-size:14px}
+</style>
+<section class="log">
+  <h2 style="font-size:22px">Conversación</h2>
+  <div id="log"><p class="empty">Aún no hay nada. La primera vez tarda porque descarga los modelos.</p></div>
+</section>
+
+<style>
+.notes{margin-top:28px;font-size:14px;color:var(--mute)}
+.notes code{background:var(--card);padding:1px 5px;border-radius:4px}
+</style>
+<section class="notes">
+  <p id="voices"></p>
+  <p>El micrófono solo funciona en <code>https://</code> o <code>localhost</code>. Prueba en PC con <code>python3 -m http.server</code> y abre <code>http://localhost:8000/traductor-local.html</code>; para el móvil, súbelo a GitHub Pages o similar.</p>
+</section>
+
+</main>
+
+<script type="module">
+{
+const $ = id => document.getElementById(id);
+const LANGS = {
+  es:{n:'Español', w:'spanish', nl:'spa_Latn', tts:'es'},
+  en:{n:'Inglés', w:'english', nl:'eng_Latn', tts:'en'},
+  fr:{n:'Francés', w:'french', nl:'fra_Latn', tts:'fr'},
+  de:{n:'Alemán', w:'german', nl:'deu_Latn', tts:'de'},
+  it:{n:'Italiano', w:'italian', nl:'ita_Latn', tts:'it'},
+  pt:{n:'Portugués', w:'portuguese', nl:'por_Latn', tts:'pt'},
+  zh:{n:'Chino', w:'chinese', nl:'zho_Hans', tts:'zh'},
+  ar:{n:'Árabe', w:'arabic', nl:'arb_Arab', tts:'ar'}
+};
+// Pares con modelo Opus-MT ligero; el resto cae a NLLB
+const OPUS = new Set(['es-en','en-es','en-fr','fr-en','en-de','de-en']);
+const opts = Object.entries(LANGS).map(([k,v])=>`<option value="${k}">${v.n}</option>`).join('');
+$('la').innerHTML = opts; $('lb').innerHTML = opts;
+$('la').value='es'; $('lb').value='en';
+try{ const s=JSON.parse(localStorage.getItem('tl-cfg')||'{}'); for(const k of ['la','lb','asrm','mtm']) if(s[k]) $(k).value=s[k]; }catch{}
+const save=()=>{try{localStorage.setItem('tl-cfg',JSON.stringify({la:$('la').value,lb:$('lb').value,asrm:$('asrm').value,mtm:$('mtm').value}))}catch{}};
+for(const k of ['la','lb','asrm','mtm']) $(k).addEventListener('change',()=>{save();labels()});
+const labels=()=>{ $('bal').textContent=LANGS[$('la').value].n+' · mantén pulsado'; $('bbl').textContent=LANGS[$('lb').value].n+' · mantén pulsado'; };
+labels();
+
+// ---------- Worker con transformers.js ----------
+const WORKER = `
+import { pipeline, env } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js';
+env.allowLocalModels = false;
+let device = 'wasm';
+try { if (self.navigator.gpu && await navigator.gpu.requestAdapter()) device = 'webgpu'; } catch {}
+postMessage({ type:'device', device });
+let asr = null, asrId = '';
+const mt = {};
+const prog = stage => p => { if (p.status === 'progress') postMessage({ type:'progress', stage, file:p.file, loaded:p.loaded, total:p.total }); };
+async function getASR(id){
+  if (asrId !== id){
+    asr = await pipeline('automatic-speech-recognition', id, {
+      device, dtype: device === 'webgpu' ? { encoder_model:'fp32', decoder_model_merged:'q4' } : 'q8',
+      progress_callback: prog('voz') });
+    asrId = id;
+  }
+  return asr;
+}
+async function getMT(id){
+  if (!mt[id]) mt[id] = await pipeline('translation', id, { device:'wasm', dtype:'q8', progress_callback: prog('traductor') });
+  return mt[id];
+}
+onmessage = async ({ data:m }) => {
+  try {
+    if (m.type === 'asr'){
+      const p = await getASR(m.model); postMessage({ type:'loaded', id:m.id, what:'asr' });
+      const t0 = performance.now();
+      const r = await p(m.audio, { language:m.lang, task:'transcribe', chunk_length_s:30 });
+      postMessage({ type:'asr', id:m.id, text:(r.text||'').trim(), ms:performance.now()-t0 });
+    }
+    if (m.type === 'mt'){
+      const p = await getMT(m.model); postMessage({ type:'loaded', id:m.id, what:'mt' });
+      const t0 = performance.now();
+      const r = await p(m.text, m.src ? { src_lang:m.src, tgt_lang:m.tgt } : {});
+      postMessage({ type:'mt', id:m.id, text:r[0].translation_text, ms:performance.now()-t0 });
+    }
+    if (m.type === 'preload'){
+      await getASR(m.asr); for (const x of m.mts) await getMT(x);
+      postMessage({ type:'preloaded', id:m.id });
+    }
+  } catch (e) { postMessage({ type:'error', id:m.id, msg:String(e && e.message || e) }); }
+};`;
+const worker = new Worker(URL.createObjectURL(new Blob([WORKER],{type:'text/javascript'})),{type:'module'});
+const waiting = new Map(); let seq=0;
+const files = {};
+worker.onmessage = ({data:m}) => {
+  if(m.type==='device'){ $('dev').textContent = m.device==='webgpu' ? 'GPU (WebGPU) disponible' : 'Sin WebGPU · usando CPU (WASM)'; return; }
+  if(m.type==='progress'){
+    files[m.file]={l:m.loaded||0,t:m.total||0};
+    const L=Object.values(files).reduce((a,f)=>a+f.l,0), T=Object.values(files).reduce((a,f)=>a+f.t,0);
+    $('prog').textContent=`Descargando ${m.stage}: ${(L/1048576).toFixed(0)} / ${(T/1048576).toFixed(0)} MB`;
+    $('pbar').style.width = T ? (100*L/T).toFixed(1)+'%' : '0';
+    return;
+  }
+  if(m.type==='loaded'){ for(const k in files) delete files[k]; $('pbar').style.width='0'; return; }
+  const w = waiting.get(m.id); if(!w) return; waiting.delete(m.id);
+  m.type==='error' ? w.rej(new Error(m.msg)) : w.res(m);
+};
+const call = (msg, transfer=[]) => new Promise((res,rej)=>{ const id=++seq; waiting.set(id,{res,rej}); worker.postMessage({...msg,id},transfer); });
+
+function mtFor(src,tgt){
+  if($('mtm').value==='opus' && OPUS.has(src+'-'+tgt)) return {model:`Xenova/opus-mt-${src}-${tgt}`};
+  return {model:'Xenova/nllb-200-distilled-600M', src:LANGS[src].nl, tgt:LANGS[tgt].nl};
+}
+
+// ---------- TTS del sistema ----------
+let voices=[];
+const loadVoices=()=>{ voices = speechSynthesis.getVoices();
+  const loc=voices.filter(v=>v.localService).length;
+  $('voices').textContent = voices.length ? `Voces del sistema: ${voices.length} (${loc} locales/offline). Se prefiere siempre una voz local.` : 'Este navegador no expone voces de síntesis.'; };
+if('speechSynthesis' in window){ loadVoices(); speechSynthesis.onvoiceschanged=loadVoices; }
+function speak(text, lang){
+  return new Promise(res=>{
+    if(!('speechSynthesis' in window)) return res({ms:0,voice:'—'});
+    const cand = voices.filter(v=>v.lang.toLowerCase().startsWith(lang));
+    const v = cand.find(v=>v.localService) || cand[0];
+    const u = new SpeechSynthesisUtterance(text); u.lang = lang; if(v) u.voice=v;
+    const t0=performance.now(); let first=0;
+    u.onstart=()=>{ first=performance.now()-t0; };
+    u.onend=u.onerror=()=>res({ms:first, voice: v ? `${v.name}${v.localService?' (local)':' (red)'}` : 'por defecto'});
+    speechSynthesis.cancel(); speechSynthesis.speak(u);
+  });
+}
+
+// ---------- Audio → Float32 16 kHz ----------
+async function toPCM(blob){
+  const buf = await blob.arrayBuffer();
+  const ctx = new (window.AudioContext||window.webkitAudioContext)();
+  const dec = await ctx.decodeAudioData(buf); ctx.close();
+  const off = new OfflineAudioContext(1, Math.ceil(dec.duration*16000), 16000);
+  const s = off.createBufferSource(); s.buffer=dec; s.connect(off.destination); s.start();
+  const out = await off.startRendering();
+  return out.getChannelData(0);
+}
+
+// ---------- Pipeline ----------
+const busy = on => { for(const b of ['ba','bb','tgo','pre']) $(b).disabled = on; };
+function addTurn(dir){
+  const el=document.createElement('div'); el.className='turn';
+  el.innerHTML=`<div class="o">${LANGS[dir.src].n} → ${LANGS[dir.tgt].n}</div><div class="t">…</div><div class="ms"></div>`;
+  const log=$('log'); if(log.querySelector('.empty')) log.innerHTML=''; log.prepend(el); return el;
+}
+async function runText(text, dir, el, timings){
+  el.querySelector('.o').textContent = `${LANGS[dir.src].n}: ${text}`;
+  $('prog').textContent='Traduciendo…';
+  const r = await call({type:'mt', text, ...mtFor(dir.src,dir.tgt)});
+  el.querySelector('.t').textContent = r.text;
+  timings.push(['traducción', r.ms]);
+  $('prog').textContent='Leyendo…';
+  const s = await speak(r.text, LANGS[dir.tgt].tts);
+  timings.push(['inicio voz', s.ms]);
+  el.querySelector('.ms').innerHTML = timings.map(([k,v])=>`<span>${k}: ${Math.round(v)} ms</span>`).join('') +
+    `<span>total: ${Math.round(timings.reduce((a,[,v])=>a+v,0))} ms</span><span>voz: ${s.voice.replace(/[<>&]/g,'')}</span>`;
+  $('prog').textContent='';
+}
+async function runAudio(blob, dir){
+  busy(true); const el=addTurn(dir); const t=[];
+  try{
+    const t0=performance.now(); const pcm = await toPCM(blob); t.push(['decodificar', performance.now()-t0]);
+    if(pcm.length < 4000) throw new Error('Audio demasiado corto');
+    $('prog').textContent='Reconociendo voz…';
+    const r = await call({type:'asr', audio:pcm, lang:LANGS[dir.src].w, model:$('asrm').value},[pcm.buffer]);
+    t.push(['reconocimiento', r.ms]);
+    if(!r.text) throw new Error('No se ha entendido nada');
+    await runText(r.text, dir, el, t);
+  }catch(e){ el.querySelector('.t').textContent='Error: '+e.message; $('prog').textContent=''; }
+  busy(false);
+}
+
+// ---------- Grabación (mantener pulsado) ----------
+let rec=null, chunks=[], stream=null, curBtn=null;
+async function start(btn, dir){
+  if(rec || btn.disabled) return;
+  try{ stream = stream || await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}}); }
+  catch(e){ $('prog').textContent='Sin acceso al micrófono: '+e.message+' (¿https o localhost?)'; return; }
+  chunks=[]; rec=new MediaRecorder(stream); curBtn=btn; btn.classList.add('rec');
+  rec.ondataavailable=e=>chunks.push(e.data);
+  rec.onstop=()=>{ btn.classList.remove('rec'); const b=new Blob(chunks,{type:rec.mimeType}); rec=null; runAudio(b, dir); };
+  rec.start(); $('prog').textContent='Grabando… suelta para traducir';
+}
+const stop=()=>{ if(rec && rec.state==='recording') rec.stop(); };
+const dirA=()=>({src:$('la').value,tgt:$('lb').value}), dirB=()=>({src:$('lb').value,tgt:$('la').value});
+for(const [id,d] of [['ba',dirA],['bb',dirB]]){
+  const b=$(id);
+  b.addEventListener('pointerdown',e=>{e.preventDefault(); b.setPointerCapture?.(e.pointerId); start(b,d());});
+  b.addEventListener('pointerup',stop); b.addEventListener('pointercancel',stop);
+  b.addEventListener('keydown',e=>{ if((e.key===' '||e.key==='Enter') && !e.repeat){ e.preventDefault(); start(b,d()); } });
+  b.addEventListener('keyup',e=>{ if(e.key===' '||e.key==='Enter') stop(); });
+  b.addEventListener('contextmenu',e=>e.preventDefault());
+}
+$('file').addEventListener('change',e=>{ const f=e.target.files[0]; if(f) runAudio(f, dirA()); e.target.value=''; });
+$('tgo').addEventListener('click',async()=>{
+  const text=$('tin').value.trim(); if(!text) return;
+  const d=$('tdir').value==='ab'?dirA():dirB();
+  busy(true); const el=addTurn(d);
+  try{ await runText(text,d,el,[]); }catch(e){ el.querySelector('.t').textContent='Error: '+e.message; $('prog').textContent=''; }
+  busy(false);
+});
+$('pre').addEventListener('click',async()=>{
+  busy(true);
+  const a=mtFor($('la').value,$('lb').value).model, b=mtFor($('lb').value,$('la').value).model;
+  try{ await call({type:'preload', asr:$('asrm').value, mts:[...new Set([a,b])]}); $('prog').textContent='Modelos listos y en caché. Ya funciona sin conexión (salvo la voz si no es local).'; }
+  catch(e){ $('prog').textContent='Error al descargar: '+e.message; }
+  busy(false);
+});
+}
+</script>
+</body>
+</html>
