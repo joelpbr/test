@@ -139,6 +139,8 @@ const OPUS = new Set(['es-en','en-es','en-fr','fr-en','en-de','de-en']);
 const opts = Object.entries(LANGS).map(([k,v])=>`<option value="${k}">${v.n}</option>`).join('');
 $('la').innerHTML = opts; $('lb').innerHTML = opts;
 $('la').value='es'; $('lb').value='en';
+const MOBILE = matchMedia('(pointer:coarse)').matches || /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
+if(MOBILE) $('asrm').value='onnx-community/whisper-tiny';
 try{ const s=JSON.parse(localStorage.getItem('tl-cfg')||'{}'); for(const k of ['la','lb','asrm','mtm']) if(s[k]) $(k).value=s[k]; }catch{}
 const save=()=>{try{localStorage.setItem('tl-cfg',JSON.stringify({la:$('la').value,lb:$('lb').value,asrm:$('asrm').value,mtm:$('mtm').value}))}catch{}};
 for(const k of ['la','lb','asrm','mtm']) $(k).addEventListener('change',()=>{save();labels()});
@@ -149,6 +151,7 @@ labels();
 const WORKER = `
 import { pipeline, env } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js';
 env.allowLocalModels = false;
+if (/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent)) env.backends.onnx.wasm.numThreads = 1;
 let device = 'wasm';
 try { if (self.navigator.gpu && await navigator.gpu.requestAdapter()) device = 'webgpu'; } catch {}
 postMessage({ type:'device', device });
@@ -190,6 +193,11 @@ onmessage = async ({ data:m }) => {
 };`;
 const worker = new Worker(URL.createObjectURL(new Blob([WORKER],{type:'text/javascript'})),{type:'module'});
 const waiting = new Map(); let seq=0;
+const showErr = msg => { $('prog').textContent = 'Error: ' + msg; $('pbar').style.width='0'; };
+worker.onerror = e => { e.preventDefault?.(); const m = e.message || 'el motor de IA se ha caído (¿falta de memoria?)';
+  for(const [,w] of waiting) w.rej(new Error(m)); waiting.clear(); showErr(m); busy(false); };
+addEventListener('error', e => showErr(e.message||'error'));
+addEventListener('unhandledrejection', e => showErr(String(e.reason?.message||e.reason)));
 const files = {};
 worker.onmessage = ({data:m}) => {
   if(m.type==='device'){ $('dev').textContent = m.device==='webgpu' ? 'GPU (WebGPU) disponible' : 'Sin WebGPU · usando CPU (WASM)'; return; }
@@ -223,9 +231,11 @@ function speak(text, lang){
     const cand = voices.filter(v=>v.lang.toLowerCase().startsWith(lang));
     const v = cand.find(v=>v.localService) || cand[0];
     const u = new SpeechSynthesisUtterance(text); u.lang = lang; if(v) u.voice=v;
-    const t0=performance.now(); let first=0;
+    const t0=performance.now(); let first=0, done=false;
+    const fin=()=>{ if(done) return; done=true; res({ms:first, voice: v ? `${v.name}${v.localService?' (local)':' (red)'}` : 'por defecto'}); };
     u.onstart=()=>{ first=performance.now()-t0; };
-    u.onend=u.onerror=()=>res({ms:first, voice: v ? `${v.name}${v.localService?' (local)':' (red)'}` : 'por defecto'});
+    u.onend=u.onerror=fin;
+    setTimeout(fin, 4000 + text.length*120);
     speechSynthesis.cancel(); speechSynthesis.speak(u);
   });
 }
